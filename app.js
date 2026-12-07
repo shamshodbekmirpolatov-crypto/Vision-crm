@@ -133,7 +133,7 @@ function bindCRMMonth(){
   const reset=document.getElementById('crm-current');
   if(reset){reset.hidden=!historical();reset.onclick=()=>selectCRMMonth(localYM());}
 }
-function monthRoster(q){return historical()?q.lte('join_date',crmLast()):q;}
+function monthRoster(q){return historical()?q.or('join_date.is.null,join_date.lte.'+crmLast()):q;}
 function monthGroups(q){return historical()?q.or('start_date.is.null,start_date.lte.'+crmLast()):q;}
 function datedMonth(q,col){return historical()?q.gte(col,crmFirst()).lte(col,crmLast()):q;}
 function historicalNotice(){return historical()?'<div class="section-note" style="margin-bottom:12px"><strong>Historical month · '+esc(crmMonth())+'</strong> — Dated records are filtered. Student status, fees and group assignments reflect current saved information; deleted records cannot be recovered.</div>':'';}
@@ -272,6 +272,7 @@ function setModalContent(html){
   modalRoot.innerHTML=html;
 }
 function openModal(title, body, onSubmit, submitLabel='Save'){
+  if(historical()){toast('Historical view is read-only. Return to the current month to make changes.','error');return;}
   setModalContent('<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-label="'+esc(title)+'"><form id="modal-form">'+
     '<div class="modal-head"><h3>'+esc(title)+'</h3><button class="icon-btn" type="button" data-close aria-label="Close dialog">×</button></div>'+
     '<div class="modal-body">'+body+'</div>'+
@@ -991,7 +992,7 @@ async function dashboardPage(){
   const isAdmin=role()==='admin';
   const [students,groups,payments,attendance,academic,leads] = await Promise.all([
     query(monthRoster(sb.from('students').select('id,full_name,status,group_id,monthly_fee,discount_amount,is_free_place').eq('status','active'))),
-    query(sb.from('groups').select('id,name,capacity,active,default_monthly_fee,schedule,room,meeting_days,start_time,end_time,teacher_id,staff(full_name)').eq('active',true)),
+    query(monthGroups(sb.from('groups').select('id,name,capacity,active,default_monthly_fee,schedule,room,meeting_days,start_time,end_time,teacher_id,staff(full_name)').eq('active',true))),
     can('owner','admin','cashier') ? query(sb.from('payments').select('id,amount,paid_at,fee_month,student_id,voided_at').eq('fee_month',first).is('voided_at',null)) : Promise.resolve([]),
     can('owner','admin','teacher') ? query(sb.from('attendance').select('id,status,lesson_date,student_id').gte('lesson_date',first).lte('lesson_date',last)) : Promise.resolve([]),
     (isTeacher||isAdmin) ? query(sb.from('academic_records').select('id,student_id,record_date,record_type,score,max_score,topic').gte('record_date',supportStart).lte('record_date',crmDay()).not('score','is',null).not('max_score','is',null).order('record_date',{ascending:false})) : Promise.resolve([]),
@@ -1058,7 +1059,7 @@ async function dashboardPage(){
     return aScore-bScore;
   }) : [];
 
-  const dayName=new Date().toLocaleDateString('en-US',{weekday:'long'});
+  const dayName=localCalendarDate(crmDay()).toLocaleDateString('en-US',{weekday:'long'});
   const dayAliases={
     Sunday:['sunday','sun'],
     Monday:['monday','mon'],
@@ -1093,7 +1094,7 @@ async function dashboardPage(){
 
   const followUpsDue=isAdmin ? leads.filter(l=>l.next_follow_up && l.next_follow_up<=today() && !['enrolled','lost'].includes(l.status)) : [];
   const newLeads=isAdmin ? leads.filter(l=>l.status==='new') : [];
-  const todayAttendance=attendance.filter(a=>a.lesson_date===today());
+  const todayAttendance=attendance.filter(a=>a.lesson_date===crmDay());
   const todayAttendanceRate=todayAttendance.length?Math.round(todayAttendance.filter(a=>a.status==='present'||a.status==='late').length/todayAttendance.length*100):0;
 
   const fill=groups.reduce((a,g)=>a+students.filter(s=>s.group_id===g.id).length,0);
@@ -1342,6 +1343,7 @@ function openStudentEdit(student,groups){
   });
 }
 function openStudentPayment(student){
+  if(historical()){toast('Return to the current month to record a payment.','error');return;}
   const currentMonth=crmMonth();
   const due=student.is_free_place?0:Math.max(0,Number(student.monthly_fee||0)-Number(student.discount_amount||0));
   if(student.is_free_place){toast('This student is marked as a free place.','error');return;}
@@ -1439,7 +1441,7 @@ async function openStudentProfile(studentId,tab='overview',groups=[]){
           '<div class="profile-card"><span>Current balance</span><strong class="'+(balance>0?'balance-due':'balance-clear')+'">'+(student.is_free_place?'Free':fmtMoney(balance))+'</strong><small>'+humanize(paymentStatus)+'</small></div>'
         ]:[]),
         ...(canViewTeaching?[
-          '<div class="profile-card"><span>Attendance · 90 days</span><strong>'+attendanceRate+'%</strong><small>'+attendance.length+' recorded lessons</small></div>'
+          '<div class="profile-card"><span>Attendance · selected period</span><strong>'+attendanceRate+'%</strong><small>'+attendance.length+' recorded lessons</small></div>'
         ]:[])
       ].join('');
 
@@ -1481,7 +1483,7 @@ async function openStudentProfile(studentId,tab='overview',groups=[]){
           metric('Overall average',avg!==null?avg+'%':'—','All recorded results')+
           metric('Best result',best!==null?best+'%':'—','Highest recorded percentage')+
           metric('Growth',growth!==null?(growth>0?'+':'')+growth+' pts':'—','First to latest result')+
-          metric('Attendance · 90 days',attendance.length?attendanceRate+'%':'—',attendance.length+' recorded lessons')+
+          metric('Attendance · selected period',attendance.length?attendanceRate+'%':'—',attendance.length+' recorded lessons')+
         '</div>'+
         '<div class="profile-section"><h4>Learning overview</h4><div class="detail-list">'+
           detailRow('Group',student.groups?.name||'—')+
@@ -1500,7 +1502,7 @@ async function openStudentProfile(studentId,tab='overview',groups=[]){
         : empty('No payments recorded for this student.');
     }else if(tab==='attendance'&&canViewTeaching){
       const rows=attendance.map(a=>'<tr><td>'+fmtDate(a.lesson_date)+'</td><td><span class="badge '+(a.status==='present'?'success':a.status==='late'?'warn':'danger')+'">'+humanize(a.status)+'</span></td><td>'+esc(a.notes||'—')+'</td></tr>').join('');
-      body='<div class="drawer-summary-line"><span>90-day attendance rate</span><strong>'+attendanceRate+'%</strong></div>'+
+      body='<div class="drawer-summary-line"><span>Attendance rate · selected period</span><strong>'+attendanceRate+'%</strong></div>'+
         (rows
           ? '<div class="table-wrap drawer-table"><table><thead><tr><th>Date</th><th>Status</th><th>Note</th></tr></thead><tbody>'+rows+'</tbody></table></div>'
           : empty('No attendance records yet.'));
@@ -1531,7 +1533,7 @@ function detailRow(label,value){return '<div class="detail-row"><span>'+esc(labe
 
 async function groupsPage(){
   const [groups,staff,students,payments]=await Promise.all([
-    query(sb.from('groups').select('*, staff(full_name)').order('name')),
+    query(monthGroups(sb.from('groups').select('*, staff(full_name)').order('name'))),
     can('owner','admin')?query(sb.from('staff').select('id,full_name,role_title,active').eq('active',true).eq('role_title','Teacher').order('full_name')):Promise.resolve([]),
     query(monthRoster(sb.from('students').select('id,full_name,group_id,status,phone,mother_phone,father_phone,grade_or_age,join_date,monthly_fee,discount_amount,is_free_place').order('full_name'))),
     can('owner','admin','cashier')?query(sb.from('payments').select('student_id,amount').eq('fee_month',crmFirst()).is('voided_at',null)):Promise.resolve([])
@@ -1878,6 +1880,7 @@ async function paymentsPage(){
 }
 function bindPaymentActions(students,feeRows){
   const openPayment=(studentId='')=>{
+    if(historical()){toast('Return to the current month to record a payment.','error');return;}
     if(!students.length){toast('Add an active student first.','error');return;}
     const selectedMonth=crmMonth();
     const owing=feeRows.filter(x=>x.payment_status==='unpaid'||x.payment_status==='partial');
@@ -1982,7 +1985,7 @@ function bindPaymentActions(students,feeRows){
 async function attendancePage(){
   const [students,groups]=await Promise.all([
     query(monthRoster(sb.from('students').select('id,full_name,group_id,status,join_date').eq('status','active').order('full_name'))),
-    query(sb.from('groups').select('id,name,meeting_days,schedule,start_time,end_time,start_date').eq('active',true).order('name'))
+    query(monthGroups(sb.from('groups').select('id,name,meeting_days,schedule,start_time,end_time,start_date').eq('active',true).order('name')))
   ]);
   if(!groups.length){
     return '<section class="panel"><div class="panel-body">'+empty(can('owner','admin')?'Create or activate a group before taking attendance.':'No active group is assigned to you yet.')+(can('owner','admin')?'<div class="empty-action"><button class="btn btn-primary" data-route="groups">Open Groups</button></div>':'')+'</div></section>';
@@ -2170,9 +2173,9 @@ function setupAttendance(students,groups){
           const displayDate=d.toLocaleDateString('en-GB',{day:'numeric',month:'short'});
           const isFuture=date>todayValue;
           const isBeforeJoin=!!student.join_date&&date<student.join_date;
-          const unavailable=isFuture||isBeforeJoin;
+          const unavailable=isFuture||isBeforeJoin||historical();
           const unavailableAttrs=unavailable?' disabled aria-disabled="true"':'';
-          const labelText=isBeforeJoin
+          const labelText=historical()?'Historical record — read only':isBeforeJoin
             ?'Before this student joined the group'
             :isFuture
               ?'Future lesson — not available yet'
@@ -2239,7 +2242,7 @@ function setupAttendance(students,groups){
 async function academicPage(){
   const [records,students]=await Promise.all([
     query(datedMonth(sb.from('academic_records').select('*, students(full_name)'),'record_date').order('record_date',{ascending:false}).limit(500)),
-    query(sb.from('students').select('id,full_name,status').eq('status','active').order('full_name'))
+    query(monthRoster(sb.from('students').select('id,full_name,status').eq('status','active').order('full_name')))
   ]);
   const rows=records.map(r=>'<tr><td>'+fmtDate(r.record_date)+'</td><td><strong>'+esc(r.students?.full_name||'Student')+'</strong></td><td>'+esc(r.record_type)+'</td><td>'+esc(r.topic||'—')+'</td><td>'+(r.score==null?'—':esc(r.score)+' / '+esc(r.max_score??'—'))+'</td><td>'+esc(r.teacher_note||'—')+'</td></tr>').join('');
   setTimeout(()=>document.querySelector('[data-action=academic-new]')?.addEventListener('click',()=>openModal('Add academic record','<div class="form-cols">'+selectField('Student','student_id',students.map(s=>[s.id,s.full_name]))+field('Date','record_date',today(),'date','required max="'+today()+'"')+field('Record type','record_type','Progress check','','required')+field('Topic','topic','')+field('Score','score','','number','min="0" step="0.01"')+field('Max score','max_score','100','number','min="0.01" step="0.01"')+textArea('Teacher note','teacher_note','')+'</div>',async f=>{
@@ -2493,7 +2496,7 @@ async function reportsPage(){
   const monthLast=monthEnd(selectedMonth);
   const [students,groups,payments,expenses,payroll] = await Promise.all([
     query(monthRoster(sb.from('students').select('id,status,monthly_fee,discount_amount,is_free_place,group_id'))),
-    query(sb.from('groups').select('id,name,capacity,active')),
+    query(monthGroups(sb.from('groups').select('id,name,capacity,active'))),
     query(sb.from('payments').select('amount,paid_at,fee_month,student_id,voided_at').eq('fee_month',monthFirst).is('voided_at',null)),
     query(sb.from('expenses').select('amount,expense_date,category').gte('expense_date',monthFirst).lte('expense_date',monthLast)),
     query(sb.from('payroll').select('amount,paid_at,salary_month,staff_id').eq('salary_month',monthFirst))
