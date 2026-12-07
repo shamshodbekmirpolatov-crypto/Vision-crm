@@ -33,6 +33,7 @@ const state = {
   sidebarOpen: false,
   cache: {},
   filters: {
+    crmMonth: localYM(),
     paymentMonth: localYM(),
     paymentStatus: 'attention',
     reportMonth: localYM(),
@@ -110,6 +111,32 @@ function monthEnd(value){
   return localYMD(new Date(d.getFullYear(),d.getMonth()+1,0,12));
 }
 const today = () => localYMD();
+const crmMonth=()=>state.filters.crmMonth||localYM();
+const historical=()=>crmMonth()!==localYM();
+const crmFirst=()=>monthStart(crmMonth());
+const crmLast=()=>monthEnd(crmMonth());
+const crmDay=()=>historical()?crmLast():today();
+function selectCRMMonth(value){
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(value)||value>localYM())return;
+  if(modalRoot.dataset.busy==='true')return;
+  closeModal(true);
+  Object.assign(state.filters,{crmMonth:value,paymentMonth:value,attendanceMonth:value,reportMonth:value,expenseMonth:value,payrollMonth:value});
+  invalidateCachedRoutes('');
+  void renderRoute(true);
+}
+function crmMonthControls(){
+  return '<div class="month-control" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label for="crm-month">CRM month</label><input class="input" id="crm-month" type="month" max="'+localYM()+'" value="'+esc(crmMonth())+'"><button type="button" class="btn btn-secondary" id="crm-current" '+(historical()?'':'hidden')+'>Return to current month</button></div>';
+}
+function bindCRMMonth(){
+  const picker=document.getElementById('crm-month');
+  if(picker){picker.value=crmMonth();picker.onchange=()=>selectCRMMonth(picker.value);}
+  const reset=document.getElementById('crm-current');
+  if(reset){reset.hidden=!historical();reset.onclick=()=>selectCRMMonth(localYM());}
+}
+function monthRoster(q){return historical()?q.lte('join_date',crmLast()):q;}
+function monthGroups(q){return historical()?q.or('start_date.is.null,start_date.lte.'+crmLast()):q;}
+function datedMonth(q,col){return historical()?q.gte(col,crmFirst()).lte(col,crmLast()):q;}
+function historicalNotice(){return historical()?'<div class="section-note" style="margin-bottom:12px"><strong>Historical month · '+esc(crmMonth())+'</strong> — Dated records are filtered. Student status, fees and group assignments reflect current saved information; deleted records cannot be recovered.</div>':'';}
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]));
 const initials = name => (name||'V').split(/\s+/).filter(Boolean).slice(0,2).map(x=>x[0]).join('').toUpperCase();
 const humanize = v => String(v ?? '').replaceAll('_',' ').replace(/\b\w/g,m=>m.toUpperCase());
@@ -482,6 +509,7 @@ function bindAccountMenu(ctx){
   }
 }
 function bindShellNavigation(ctx){
+  bindCRMMonth();
   document.querySelectorAll('[data-route]').forEach(b=>b.onclick=e=>{e.preventDefault();e.stopPropagation();go(b.dataset.route);});
   document.querySelectorAll('[data-category]').forEach(b=>b.onclick=e=>{
     e.preventDefault();e.stopPropagation();
@@ -543,7 +571,7 @@ function renderShell(content,routeName=state.route,activate=true){
         panel.hidden=true;
         contentEl.appendChild(panel);
       }
-      panel.innerHTML=content;
+      panel.innerHTML=historicalNotice()+content;
       panel.dataset.loadedAt=String(Date.now());
       if(activate) activateRoutePanel(routeName);
     }
@@ -584,8 +612,8 @@ function renderShell(content,routeName=state.route,activate=true){
         '<nav class="subnav">'+ctx.subNav+'</nav>'+
       '</header>'+
       '<main class="main top-main">'+
-        '<header class="pagebar"><div class="page-title"><h1>'+esc(ctx.meta[0])+'</h1><p>'+esc(ctx.meta[1])+'</p></div></header>'+
-        '<div class="content"><section class="route-page active route-panel-in" data-route-page="'+esc(routeName)+'" data-loaded-at="'+Date.now()+'">'+content+'</section></div>'+
+        '<header class="pagebar"><div class="page-title"><h1>'+esc(ctx.meta[0])+'</h1><p>'+esc(ctx.meta[1])+'</p></div>'+crmMonthControls()+'</header>'+
+        '<div class="content"><section class="route-page active route-panel-in" data-route-page="'+esc(routeName)+'" data-loaded-at="'+Date.now()+'">'+historicalNotice()+content+'</section></div>'+
       '</main>'+
     '</div>';
   applyCRMTheme(currentCRMTheme());
@@ -954,19 +982,19 @@ function renderPasswordUpdate(forced=false){
 }
 
 async function dashboardPage(){
-  const first=monthStart();
+  const first=crmFirst();
   const last=monthEnd(first);
-  const supportStartDate=new Date();
+  const supportStartDate=localCalendarDate(crmDay());
   supportStartDate.setDate(supportStartDate.getDate()-90);
   const supportStart=localYMD(supportStartDate);
   const isTeacher=role()==='teacher';
   const isAdmin=role()==='admin';
   const [students,groups,payments,attendance,academic,leads] = await Promise.all([
-    query(sb.from('students').select('id,full_name,status,group_id,monthly_fee,discount_amount,is_free_place').eq('status','active')),
+    query(monthRoster(sb.from('students').select('id,full_name,status,group_id,monthly_fee,discount_amount,is_free_place').eq('status','active'))),
     query(sb.from('groups').select('id,name,capacity,active,default_monthly_fee,schedule,room,meeting_days,start_time,end_time,teacher_id,staff(full_name)').eq('active',true)),
     can('owner','admin','cashier') ? query(sb.from('payments').select('id,amount,paid_at,fee_month,student_id,voided_at').eq('fee_month',first).is('voided_at',null)) : Promise.resolve([]),
     can('owner','admin','teacher') ? query(sb.from('attendance').select('id,status,lesson_date,student_id').gte('lesson_date',first).lte('lesson_date',last)) : Promise.resolve([]),
-    (isTeacher||isAdmin) ? query(sb.from('academic_records').select('id,student_id,record_date,record_type,score,max_score,topic').gte('record_date',supportStart).not('score','is',null).not('max_score','is',null).order('record_date',{ascending:false})) : Promise.resolve([]),
+    (isTeacher||isAdmin) ? query(sb.from('academic_records').select('id,student_id,record_date,record_type,score,max_score,topic').gte('record_date',supportStart).lte('record_date',crmDay()).not('score','is',null).not('max_score','is',null).order('record_date',{ascending:false})) : Promise.resolve([]),
     isAdmin ? query(sb.from('leads').select('id,full_name,phone,mother_phone,father_phone,interested_course,status,next_follow_up,created_at').order('created_at',{ascending:false})) : Promise.resolve([])
   ]);
 
@@ -1154,9 +1182,9 @@ async function dashboardPage(){
 function statCard(label,value,note,icon){return '<div class="stat"><div class="stat-top"><span class="stat-label">'+esc(label)+'</span><span class="stat-icon">'+uiIcon(icon)+'</span></div><div class="stat-value">'+esc(value)+'</div><div class="stat-note">'+esc(note)+'</div></div>';}
 
 async function studentsPage(){
-  const feeMonth=monthStart();
+  const feeMonth=crmFirst();
   const [students,groups,payments]=await Promise.all([
-    query(sb.from('students').select('*, groups(name,teacher_id,staff(full_name))').order('full_name')),
+    query(monthRoster(sb.from('students').select('*, groups(name,teacher_id,staff(full_name))').order('full_name'))),
     query(sb.from('groups').select('id,name,default_monthly_fee').eq('active',true).order('name')),
     can('owner','admin','cashier')?query(sb.from('payments').select('student_id,amount,fee_month,voided_at').eq('fee_month',feeMonth).is('voided_at',null)):Promise.resolve([])
   ]);
@@ -1314,7 +1342,7 @@ function openStudentEdit(student,groups){
   });
 }
 function openStudentPayment(student){
-  const currentMonth=localYM();
+  const currentMonth=crmMonth();
   const due=student.is_free_place?0:Math.max(0,Number(student.monthly_fee||0)-Number(student.discount_amount||0));
   if(student.is_free_place){toast('This student is marked as a free place.','error');return;}
   openModal('Record payment · '+student.full_name,'<div class="form-cols">'+
@@ -1374,21 +1402,21 @@ async function openStudentProfile(studentId,tab='overview',groups=[]){
     setModalContent('<div class="drawer-backdrop"><aside class="student-drawer" role="dialog" aria-modal="true" aria-label="Student profile"><div class="drawer-loading">Loading student profile…</div></aside></div>');
     modalRoot.querySelector('.drawer-backdrop').onclick=e=>{if(e.target.classList.contains('drawer-backdrop'))closeModal();};
 
-    const monthFirst=monthStart();
-    const ninety=new Date();
+    const monthFirst=crmFirst();
+    const ninety=localCalendarDate(crmDay());
     ninety.setDate(ninety.getDate()-90);
     const ninetyDate=localYMD(ninety);
 
     const [student,payments,attendance,academic]=await Promise.all([
       query(sb.from('students').select('*, groups(name,level,schedule,meeting_days,start_time,end_time,room,staff(full_name))').eq('id',studentId).single()),
       canViewFinance
-        ? query(sb.from('payments').select('*').eq('student_id',studentId).is('voided_at',null).order('fee_month',{ascending:false}).order('paid_at',{ascending:false}).limit(60))
+        ? query((historical()?sb.from('payments').select('*').eq('fee_month',crmFirst()):sb.from('payments').select('*')).eq('student_id',studentId).is('voided_at',null).order('fee_month',{ascending:false}).order('paid_at',{ascending:false}).limit(60))
         : Promise.resolve([]),
       canViewTeaching
-        ? query(sb.from('attendance').select('*').eq('student_id',studentId).gte('lesson_date',ninetyDate).order('lesson_date',{ascending:false}).limit(100))
+        ? query(sb.from('attendance').select('*').eq('student_id',studentId).gte('lesson_date',historical()?crmFirst():ninetyDate).lte('lesson_date',crmDay()).order('lesson_date',{ascending:false}).limit(100))
         : Promise.resolve([]),
       canViewTeaching
-        ? query(sb.from('academic_records').select('*').eq('student_id',studentId).order('record_date',{ascending:false}).limit(50))
+        ? query(datedMonth(sb.from('academic_records').select('*').eq('student_id',studentId),'record_date').order('record_date',{ascending:false}).limit(50))
         : Promise.resolve([])
     ]);
 
@@ -1505,8 +1533,8 @@ async function groupsPage(){
   const [groups,staff,students,payments]=await Promise.all([
     query(sb.from('groups').select('*, staff(full_name)').order('name')),
     can('owner','admin')?query(sb.from('staff').select('id,full_name,role_title,active').eq('active',true).eq('role_title','Teacher').order('full_name')):Promise.resolve([]),
-    query(sb.from('students').select('id,full_name,group_id,status,phone,mother_phone,father_phone,grade_or_age,join_date,monthly_fee,discount_amount,is_free_place').order('full_name')),
-    can('owner','admin','cashier')?query(sb.from('payments').select('student_id,amount').eq('fee_month',monthStart()).is('voided_at',null)):Promise.resolve([])
+    query(monthRoster(sb.from('students').select('id,full_name,group_id,status,phone,mother_phone,father_phone,grade_or_age,join_date,monthly_fee,discount_amount,is_free_place').order('full_name'))),
+    can('owner','admin','cashier')?query(sb.from('payments').select('student_id,amount').eq('fee_month',crmFirst()).is('voided_at',null)):Promise.resolve([])
   ]);
   const rows=groups.map(g=>{
     const n=students.filter(s=>s.group_id===g.id&&s.status==='active').length;
@@ -1567,7 +1595,7 @@ function openGroupRoster(group,students,groups=[],payments=[]){
         ? '<div class="table-wrap drawer-table group-roster-table"><table><thead><tr><th>Student</th><th>Grade / age</th><th>Joined</th>'+(showPayments?'<th>Payment</th>':'')+'<th>Status</th></tr></thead><tbody>'+rosterRows+'</tbody></table></div>'
         : empty('No students are assigned to this group yet.'))+
     '</div>'+
-    (showPayments?'<div class="profile-section group-roster-section"><div class="group-roster-title"><div><h4>Students with outstanding payments</h4><p>'+esc(localYM())+' · '+unpaidRoster.length+' student'+(unpaidRoster.length===1?'':'s')+' · Includes partial payments</p></div></div>'+
+    (showPayments?'<div class="profile-section group-roster-section"><div class="group-roster-title"><div><h4>Students with outstanding payments</h4><p>'+esc(crmMonth())+' · '+unpaidRoster.length+' student'+(unpaidRoster.length===1?'':'s')+' · Includes partial payments</p></div></div>'+
       (unpaidRoster.length?'<div class="table-wrap drawer-table group-roster-table"><table><thead><tr><th>#</th><th>Student</th><th>Payment</th><th>Balance due</th><th></th></tr></thead><tbody>'+unpaidRoster.map((s,index)=>'<tr class="group-roster-student" data-group-student-open="'+s.id+'" tabindex="0" role="button" aria-label="Open '+esc(s.full_name)+' student profile"><td>'+(index+1)+'</td><td><strong>'+esc(s.full_name)+'</strong></td><td>'+paymentBadge(s)+'</td><td><strong>'+fmtMoney(paymentFor(s).balance)+'</strong></td><td><button type="button" class="btn btn-sm btn-primary" data-group-payment="'+s.id+'">'+uiIcon('payments')+'Pay</button></td></tr>').join('')+'</tbody></table></div>':'<div class="section-note">All active students in this group are fully paid for this month, or have a free place.</div>')+'</div>':'');
 
   setModalContent('<div class="drawer-backdrop"><aside class="student-drawer group-roster-drawer" role="dialog" aria-modal="true" aria-label="'+esc(group.name)+' students">'+
@@ -1744,13 +1772,13 @@ function bindLeadActions(leads,groups){
   });
 }
 async function paymentsPage(){
-  const selectedMonth=state.filters.paymentMonth||localYM();
+  const selectedMonth=crmMonth();
   const feeMonth=selectedMonth+'-01';
   const [payments,students,groups,history]=await Promise.all([
     query(sb.from('payments').select('id,student_id,fee_month,amount,paid_at,method,reference,notes,voided_at').eq('fee_month',feeMonth).is('voided_at',null).order('paid_at',{ascending:false})),
-    query(sb.from('students').select('id,full_name,group_id,monthly_fee,discount_amount,is_free_place,status').eq('status','active').order('full_name')),
+    query(monthRoster(sb.from('students').select('id,full_name,group_id,monthly_fee,discount_amount,is_free_place,status').eq('status','active').order('full_name'))),
     query(sb.from('groups').select('id,name').order('name')),
-    query(sb.from('payments').select('id,student_id,fee_month,amount,paid_at,method,reference,voided_at,students(full_name)').is('voided_at',null).order('paid_at',{ascending:false}).limit(20))
+    query((historical()?sb.from('payments').select('id,student_id,fee_month,amount,paid_at,method,reference,voided_at,students(full_name)').eq('fee_month',crmFirst()):sb.from('payments').select('id,student_id,fee_month,amount,paid_at,method,reference,voided_at,students(full_name)')).is('voided_at',null).order('paid_at',{ascending:false}).limit(20))
   ]);
   const groupMap=new Map(groups.map(g=>[g.id,g.name]));
   const paidMap=new Map();
@@ -1851,7 +1879,7 @@ async function paymentsPage(){
 function bindPaymentActions(students,feeRows){
   const openPayment=(studentId='')=>{
     if(!students.length){toast('Add an active student first.','error');return;}
-    const selectedMonth=state.filters.paymentMonth||localYM();
+    const selectedMonth=crmMonth();
     const owing=feeRows.filter(x=>x.payment_status==='unpaid'||x.payment_status==='partial');
     const initialId=studentId||owing[0]?.id||students[0].id;
     const body='<div class="form-cols">'+
@@ -1932,7 +1960,7 @@ function bindPaymentActions(students,feeRows){
   };
   document.querySelector('[data-action="payment-new"]')?.addEventListener('click',()=>openPayment());
   document.querySelectorAll('[data-action="payment-prefill"]').forEach(b=>b.onclick=()=>openPayment(b.dataset.id));
-  document.getElementById('payment-month-filter')?.addEventListener('change',e=>{state.filters.paymentMonth=e.target.value;renderRoute();});
+  document.getElementById('payment-month-filter')?.addEventListener('change',e=>{selectCRMMonth(e.target.value);});
   document.querySelectorAll('[data-payment-status]').forEach(b=>b.onclick=e=>{
     e.preventDefault();
     e.stopPropagation();
@@ -1953,7 +1981,7 @@ function bindPaymentActions(students,feeRows){
 }
 async function attendancePage(){
   const [students,groups]=await Promise.all([
-    query(sb.from('students').select('id,full_name,group_id,status,join_date').eq('status','active').order('full_name')),
+    query(monthRoster(sb.from('students').select('id,full_name,group_id,status,join_date').eq('status','active').order('full_name'))),
     query(sb.from('groups').select('id,name,meeting_days,schedule,start_time,end_time,start_date').eq('active',true).order('name'))
   ]);
   if(!groups.length){
@@ -1962,7 +1990,7 @@ async function attendancePage(){
   const savedGroup=state.filters.attendanceGroup;
   const selectedGroup=groups.some(g=>g.id===savedGroup)?savedGroup:groups[0].id;
   state.filters.attendanceGroup=selectedGroup;
-  state.filters.attendanceMonth=state.filters.attendanceMonth||localYM();
+  state.filters.attendanceMonth=crmMonth();
   setTimeout(()=>setupAttendance(students,groups),0);
   return '<section class="panel attendance-panel">'+
     '<div class="panel-head attendance-head"><div><h2>Attendance</h2><p>Click a cell to cycle: Present → Late → Absent → Empty.</p></div><div class="attendance-legend" aria-label="Attendance status legend"><span class="att-legend-item present"><i></i>Present</span><span class="att-legend-item late"><i></i>Late</span><span class="att-legend-item absent"><i></i>Absent</span></div></div>'+
@@ -2038,8 +2066,7 @@ function setupAttendance(students,groups){
   const monthShift=delta=>{
     const d=localCalendarDate(state.filters.attendanceMonth||localYM());
     d.setMonth(d.getMonth()+delta);
-    state.filters.attendanceMonth=localYM(d);
-    load();
+    selectCRMMonth(localYM(d));
   };
 
   const persist=async(button,nextStatus)=>{
@@ -2171,7 +2198,7 @@ function setupAttendance(students,groups){
   groupEl.onchange=()=>{state.filters.attendanceGroup=groupEl.value;load();};
   prev.onclick=()=>monthShift(-1);
   next.onclick=()=>monthShift(1);
-  todayBtn.onclick=()=>{state.filters.attendanceMonth=localYM();load();};
+  todayBtn.onclick=()=>{selectCRMMonth(localYM());};
   markAll.onclick=async()=>{
     if(markAll.disabled)return;
     const group=selectedGroupObject();
@@ -2211,7 +2238,7 @@ function setupAttendance(students,groups){
 
 async function academicPage(){
   const [records,students]=await Promise.all([
-    query(sb.from('academic_records').select('*, students(full_name)').order('record_date',{ascending:false}).limit(500)),
+    query(datedMonth(sb.from('academic_records').select('*, students(full_name)'),'record_date').order('record_date',{ascending:false}).limit(500)),
     query(sb.from('students').select('id,full_name,status').eq('status','active').order('full_name'))
   ]);
   const rows=records.map(r=>'<tr><td>'+fmtDate(r.record_date)+'</td><td><strong>'+esc(r.students?.full_name||'Student')+'</strong></td><td>'+esc(r.record_type)+'</td><td>'+esc(r.topic||'—')+'</td><td>'+(r.score==null?'—':esc(r.score)+' / '+esc(r.max_score??'—'))+'</td><td>'+esc(r.teacher_note||'—')+'</td></tr>').join('');
@@ -2362,7 +2389,7 @@ async function readingPage(){
 }
 
 async function expensesPage(){
-  const expenses=await query(sb.from('expenses').select('*').order('expense_date',{ascending:false}).limit(500));
+  const expenses=await query(datedMonth(sb.from('expenses').select('*'),'expense_date').order('expense_date',{ascending:false}).limit(500));
   const rows=expenses.map(e=>'<tr><td>'+fmtDate(e.expense_date)+'</td><td>'+esc(e.category)+'</td><td>'+esc(e.description||'—')+'</td><td class="num">'+fmtMoney(e.amount)+'</td><td>'+esc(humanize(e.method))+'</td></tr>').join('');
   setTimeout(()=>document.querySelector('[data-action=expense-new]')?.addEventListener('click',()=>openModal('Add expense','<div class="form-cols">'+field('Date','expense_date',today(),'date','required max="'+today()+'"')+selectField('Category','category',['Rent','Utilities','Learning Materials','Marketing','CRM / Software','Maintenance','Equipment','Office Supplies','Taxes / YATT','Transport','Other'],'Utilities')+field('Amount','amount','','number','required min="1"')+selectField('Method','method',[['cash','Cash'],['card_transfer','Card / transfer'],['other','Other']],'cash')+textArea('Description','description','')+'</div>',async f=>{
     const expenseDate=val(f,'expense_date');
@@ -2375,7 +2402,7 @@ async function expensesPage(){
 async function staffPage(){
   const [staff,payroll,userData]=await Promise.all([
     query(sb.from('staff').select('*').order('full_name')),
-    query(sb.from('payroll').select('*, staff(full_name)').order('paid_at',{ascending:false}).limit(300)),
+    query((historical()?sb.from('payroll').select('*, staff(full_name)').eq('salary_month',crmFirst()):sb.from('payroll').select('*, staff(full_name)')).order('paid_at',{ascending:false}).limit(300)),
     invokeEdge('manage-users',{action:'list'})
   ]);
   const users=userData?.users||[];
@@ -2388,7 +2415,7 @@ async function staffPage(){
   setTimeout(()=>bindStaffActions(staffWithAccounts),0);
   const staffTable=tablePage('Staff records','<button class="btn btn-primary" data-action="staff-new">'+uiIcon('plus')+'Add staff</button>',[['Name',''],['Role',''],['Phone',''],['Monthly salary','num'],['Status',''],['','']],rows,'No staff records.');
   const pRows=payroll.map(p=>'<tr><td>'+fmtDate(p.paid_at)+'</td><td>'+esc(p.staff?.full_name||'Staff')+'</td><td>'+new Date(p.salary_month+'T00:00:00').toLocaleDateString('en-GB',{month:'long',year:'numeric'})+'</td><td class="num">'+fmtMoney(p.amount)+'</td><td>'+esc(p.notes||'—')+'</td></tr>').join('');
-  setTimeout(()=>document.querySelector('[data-action=payroll-new]')?.addEventListener('click',()=>openModal('Record payroll','<div class="form-cols">'+selectField('Staff member','staff_id',staff.filter(s=>s.active).map(s=>[s.id,s.full_name]))+field('Salary month','salary_month',monthStart().slice(0,7),'month','required')+field('Amount','amount','','number','required min="1"')+field('Paid date','paid_at',today(),'date','required max="'+today()+'"')+textArea('Notes','notes','')+'</div>',async f=>{const paidDate=val(f,'paid_at');if(paidDate>today())throw new Error('Payroll paid date cannot be in the future.');const m=val(f,'salary_month');return query(sb.from('payroll').insert({staff_id:val(f,'staff_id'),salary_month:m+'-01',amount:Number(val(f,'amount')),paid_at:paidDate,notes:val(f,'notes')||null,created_by:state.session.user.id}));})),0);
+  setTimeout(()=>document.querySelector('[data-action=payroll-new]')?.addEventListener('click',()=>openModal('Record payroll','<div class="form-cols">'+selectField('Staff member','staff_id',staff.filter(s=>s.active).map(s=>[s.id,s.full_name]))+field('Salary month','salary_month',crmMonth(),'month','required')+field('Amount','amount','','number','required min="1"')+field('Paid date','paid_at',today(),'date','required max="'+today()+'"')+textArea('Notes','notes','')+'</div>',async f=>{const paidDate=val(f,'paid_at');if(paidDate>today())throw new Error('Payroll paid date cannot be in the future.');const m=val(f,'salary_month');return query(sb.from('payroll').insert({staff_id:val(f,'staff_id'),salary_month:m+'-01',amount:Number(val(f,'amount')),paid_at:paidDate,notes:val(f,'notes')||null,created_by:state.session.user.id}));})),0);
   return staffTable+'<div style="height:16px"></div>'+tablePage('Payroll history',staff.some(s=>s.active)?'<button class="btn btn-primary" data-action="payroll-new">'+uiIcon('plus')+'Record salary</button>':'<button class="btn btn-primary" disabled>No active staff</button>',[['Paid on',''],['Staff',''],['Salary month',''],['Amount','num'],['Notes','']],pRows,'No payroll entries.');
 }
 function staffForm(s={}){
@@ -2461,11 +2488,11 @@ function bindStaffActions(staff){
 }
 
 async function reportsPage(){
-  const selectedMonth=state.filters.reportMonth||localYM();
+  const selectedMonth=crmMonth();
   const monthFirst=selectedMonth+'-01';
   const monthLast=monthEnd(selectedMonth);
   const [students,groups,payments,expenses,payroll] = await Promise.all([
-    query(sb.from('students').select('id,status,monthly_fee,discount_amount,is_free_place,group_id')),
+    query(monthRoster(sb.from('students').select('id,status,monthly_fee,discount_amount,is_free_place,group_id'))),
     query(sb.from('groups').select('id,name,capacity,active')),
     query(sb.from('payments').select('amount,paid_at,fee_month,student_id,voided_at').eq('fee_month',monthFirst).is('voided_at',null)),
     query(sb.from('expenses').select('amount,expense_date,category').gte('expense_date',monthFirst).lte('expense_date',monthLast)),
@@ -2491,7 +2518,7 @@ async function reportsPage(){
   expenses.forEach(e=>categoryTotals.set(e.category,(categoryTotals.get(e.category)||0)+Number(e.amount)));
   const expenseRows=[...categoryTotals.entries()].sort((a,b)=>b[1]-a[1]).map(([category,amount])=>'<tr><td>'+esc(category)+'</td><td class="num">'+fmtMoney(amount)+'</td></tr>').join('');
   const groupRows=groups.filter(g=>g.active).map(g=>{const n=active.filter(s=>s.group_id===g.id).length;const pct=Math.round(n/Number(g.capacity||1)*100);return '<tr><td>'+esc(g.name)+'</td><td>'+n+'</td><td>'+g.capacity+'</td><td><div class="occupancy-cell"><span>'+pct+'%</span><div class="progress"><span style="width:'+Math.min(100,pct)+'%"></span></div></div></td></tr>';}).join('');
-  setTimeout(()=>document.getElementById('report-month-filter')?.addEventListener('change',e=>{state.filters.reportMonth=e.target.value;renderRoute();}),0);
+  setTimeout(()=>document.getElementById('report-month-filter')?.addEventListener('change',e=>{selectCRMMonth(e.target.value);}),0);
   return '<section class="report-toolbar"><div><span class="internal-eyebrow">MONTHLY PERFORMANCE</span><h2>'+new Date(monthFirst+'T00:00:00').toLocaleDateString('en-GB',{month:'long',year:'numeric'})+'</h2><p>Fee collection, operating costs, payroll and centre capacity.</p></div><div class="month-control"><label>Report month</label><input class="input" id="report-month-filter" type="month" value="'+esc(selectedMonth)+'"></div></section>'+
   '<div class="report-grid">'+
     reportCard('Expected fees',fmtMoney(expected))+
