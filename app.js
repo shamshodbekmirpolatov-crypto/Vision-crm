@@ -1568,7 +1568,7 @@ function openGroupRoster(group,students,groups=[],payments=[]){
         : empty('No students are assigned to this group yet.'))+
     '</div>'+
     (showPayments?'<div class="profile-section group-roster-section"><div class="group-roster-title"><div><h4>Students with outstanding payments</h4><p>'+esc(localYM())+' · '+unpaidRoster.length+' student'+(unpaidRoster.length===1?'':'s')+' · Includes partial payments</p></div></div>'+
-      (unpaidRoster.length?'<div class="table-wrap drawer-table group-roster-table"><table><thead><tr><th>#</th><th>Student</th><th>Payment</th><th>Balance due</th></tr></thead><tbody>'+unpaidRoster.map((s,index)=>'<tr class="group-roster-student" data-group-student-open="'+s.id+'" tabindex="0" role="button" aria-label="Open '+esc(s.full_name)+' student profile"><td>'+(index+1)+'</td><td><strong>'+esc(s.full_name)+'</strong></td><td>'+paymentBadge(s)+'</td><td><strong>'+fmtMoney(paymentFor(s).balance)+'</strong></td></tr>').join('')+'</tbody></table></div>':'<div class="section-note">All active students in this group are fully paid for this month, or have a free place.</div>')+'</div>':'');
+      (unpaidRoster.length?'<div class="table-wrap drawer-table group-roster-table"><table><thead><tr><th>#</th><th>Student</th><th>Payment</th><th>Balance due</th><th></th></tr></thead><tbody>'+unpaidRoster.map((s,index)=>'<tr class="group-roster-student" data-group-student-open="'+s.id+'" tabindex="0" role="button" aria-label="Open '+esc(s.full_name)+' student profile"><td>'+(index+1)+'</td><td><strong>'+esc(s.full_name)+'</strong></td><td>'+paymentBadge(s)+'</td><td><strong>'+fmtMoney(paymentFor(s).balance)+'</strong></td><td><button type="button" class="btn btn-sm btn-primary" data-group-payment="'+s.id+'">'+uiIcon('payments')+'Pay</button></td></tr>').join('')+'</tbody></table></div>':'<div class="section-note">All active students in this group are fully paid for this month, or have a free place.</div>')+'</div>':'');
 
   setModalContent('<div class="drawer-backdrop"><aside class="student-drawer group-roster-drawer" role="dialog" aria-modal="true" aria-label="'+esc(group.name)+' students">'+
     '<div class="drawer-head"><button class="icon-btn drawer-close" aria-label="Close">×</button><div class="profile-hero"><div class="student-avatar large group-avatar">'+uiIcon('groups')+'</div><div><h3>'+esc(group.name)+'</h3><p>'+esc(group.level||'Level not set')+' · '+esc(group.staff?.full_name||'No teacher assigned')+'</p><div class="profile-badges"><span class="badge '+(group.active?'success':'')+'">'+(group.active?'Active':'Inactive')+'</span><span class="badge info">'+activeCount+' active student'+(activeCount===1?'':'s')+'</span></div></div></div></div>'+
@@ -1581,10 +1581,18 @@ function openGroupRoster(group,students,groups=[],payments=[]){
     requestAnimationFrame(()=>close.focus({preventScroll:true}));
   }
   modalRoot.querySelector('.drawer-backdrop').onclick=e=>{if(e.target.classList.contains('drawer-backdrop'))closeModal();};
+  modalRoot.querySelectorAll('[data-group-payment]').forEach(button=>{
+    button.onclick=e=>{
+      e.stopPropagation();
+      const student=unpaidRoster.find(s=>s.id===button.dataset.groupPayment);
+      if(student&&can('owner','admin','cashier'))openStudentPayment(student);
+    };
+  });
   const openStudent=id=>openStudentProfile(id,'overview',groups);
   modalRoot.querySelectorAll('[data-group-student-open]').forEach(row=>{
-    row.onclick=()=>openStudent(row.dataset.groupStudentOpen);
+    row.onclick=e=>{if(!e.target.closest('[data-group-payment]'))openStudent(row.dataset.groupStudentOpen);};
     row.onkeydown=e=>{
+      if(e.target!==row)return;
       if(e.key==='Enter'||e.key===' '){
         e.preventDefault();
         openStudent(row.dataset.groupStudentOpen);
